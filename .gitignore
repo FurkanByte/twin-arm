@@ -1,0 +1,19 @@
+# generated exports and scratch (cad/exports.py, renders, experiments)
+/build/
+
+# FreeCAD intermediates (freecad/export_parts.py, build_freecad.py)
+/freecad/parts/
+/freecad/drawings/
+/freecad/quick.FCStd
+/freecad/build_freecad.log
+*.FCBak
+
+# large raw FEA outputs (the summary, json and images stay)
+/simulation/results/fea/*/result.vtu
+/simulation/results/fea/*/result.glb
+/simulation/results/fea/*/ccx.inp
+
+# local-only files
+/TwinArm5_Brosur_TR.pdf
+/.playwright-mcp/
+__pycache__/
