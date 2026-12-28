@@ -13,6 +13,9 @@
 /simulation/results/fea/*/result.glb
 /simulation/results/fea/*/ccx.inp
 
+# hand-tracking files the twin server downloads on first start
+/app/web/vendor/mediapipe/
+
 # local-only files
 /TwinArm5_Brosur_TR.pdf
 /.playwright-mcp/

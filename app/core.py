@@ -339,6 +339,113 @@ class MotionLimiter:
 
 
 # ------------------------------------------------------------------------------------------
+# Hand control: camera hand position -> TCP target -> joint angles (inverse kinematics)
+# ------------------------------------------------------------------------------------------
+IK_JOINTS = ["base_yaw", "shoulder", "elbow", "wrist_pitch"]    # position + gripper tilt; roll is set directly
+HAND_Z = (0.045, 0.36)        # m, TCP height window (above the table, below the weak top of the reach)
+HAND_R = (0.12, 0.37)         # m, TCP distance from the base axis
+HAND_YAW = 85.0               # deg, TCP direction limit around the base
+SHOULDER = (0.0, 0.0, 0.136)  # m, shoulder pivot (base_yaw axis, shoulder height)
+HAND_REACH = 0.372            # m, max TCP distance from the shoulder (arm straight: 0.390)
+HAND_TIMEOUT = 1.0            # s without hand data -> hand control shown as idle (the arm holds)
+GRIP_OPEN, GRIP_CLOSED = 97.0, 0.0                              # gripper pinion angle (deg)
+HAND_MAX_ERR = 0.010          # m: an IK result further than this from the target is not used (arm holds)
+
+
+class HandIK:
+    """Closed-form inverse kinematics. Shoulder, elbow and wrist pitch turn about parallel axes, so
+    in the vertical plane set by the base yaw the arm is a two-link arm plus the gripper:
+        TCP = S + R(a1) u1 + R(a1 + a2) u2 + R(a1 + a2 + a3) u3,  gripper axis = R(a1 + a2 + a3) (0, 1)
+    with the link vectors u1, u2, u3 read from the model at the zero pose. The gripper's tilt from
+    pointing straight down (phi, tilted outward) is chosen as the smallest one the joint limits
+    allow, so it points down wherever it can and tilts toward horizontal only at far or high
+    targets. The elbow keeps its bend direction while it can, so the arm never flips."""
+
+    PHI_MAX = 115.0           # deg: a little past horizontal (high targets close to the base)
+
+    def __init__(self, m):
+        self.m = m
+        self.d = mujoco.MjData(m)
+        self.site = m.site("tcp").id
+        self.qadr = {j: m.jnt_qposadr[m.joint(j).id] for j in JOINTS}
+        self.lim = {j: tuple(m.actuator_ctrlrange[m.actuator(f"servo_{j}").id]) for j in IK_JOINTS}
+        mujoco.mj_kinematics(m, self.d)                       # zero pose: arm straight up
+        rz = lambda v: (float(v[0]), float(v[2]))             # noqa: E731  (x, z) = (r, z) at yaw 0
+        S, E, W = (rz(self.d.xanchor[m.joint(j).id]) for j in ("shoulder", "elbow", "wrist_pitch"))
+        T = rz(self.d.site_xpos[self.site])
+        self.S = S
+        self.u = [(E[0] - S[0], E[1] - S[1]), (W[0] - E[0], W[1] - E[1]), (T[0] - W[0], T[1] - W[1])]
+        self.L = [math.hypot(*u) for u in self.u[:2]]
+        self.delta = [math.atan2(u[0], u[1]) for u in self.u[:2]]   # angle from vertical
+        self.bend = 1.0                                       # elbow bend sign of the last solution
+
+    @staticmethod
+    def _rot(a, v):            # rotation about the (horizontal) pitch axis, in the (r, z) plane
+        return (v[0] * math.cos(a) + v[1] * math.sin(a), -v[0] * math.sin(a) + v[1] * math.cos(a))
+
+    def fk(self, q_rad):
+        for j, v in q_rad.items():
+            self.d.qpos[self.qadr[j]] = v
+        mujoco.mj_kinematics(self.m, self.d)
+        return self.d.site_xpos[self.site].copy()
+
+    def _planar(self, r, z, phi, bend):
+        """Shoulder, elbow, wrist pitch (rad) for TCP at (r, z) with tilt phi, or None."""
+        psi = math.pi - phi                                   # a1 + a2 + a3
+        t = self._rot(psi, self.u[2])
+        wr, wz = r - t[0] - self.S[0], z - t[1] - self.S[1]
+        L1, L2 = self.L
+        c = (wr * wr + wz * wz - L1 * L1 - L2 * L2) / (2 * L1 * L2)
+        if not -1.0 <= c <= 1.0:
+            return None
+        g = bend * math.acos(c)                               # angle between the two links
+        alpha = math.atan2(wr, wz) - math.atan2(L2 * math.sin(g), L1 + L2 * math.cos(g))
+        a1 = alpha - self.delta[0]
+        a2 = alpha + g - self.delta[1] - a1
+        a3 = psi - a1 - a2
+        q = {"shoulder": a1, "elbow": a2, "wrist_pitch": a3}
+        for j, v in q.items():
+            lo, hi = self.lim[j]
+            if not lo - 1e-9 <= v <= hi + 1e-9:
+                return None
+        return q
+
+    def solve(self, seed_rad, pos, **_):
+        """Joint angles (rad) for TCP position `pos` (m). Returns (solution, position error in m);
+        the error is large when no pose within the joint limits reaches the target."""
+        x, y, z = (float(v) for v in pos)
+        yaw = math.atan2(y, x)
+        lo, hi = self.lim["base_yaw"]
+        yaw = min(max(yaw, lo), hi)
+        r = math.hypot(x, y)
+        for bend in (self.bend, -self.bend):
+            for k in range(int(self.PHI_MAX) + 1):           # 1° steps from straight down
+                q = self._planar(r, z, math.radians(k), bend)
+                if q is not None:
+                    self.bend = bend
+                    q["base_yaw"] = yaw
+                    q = dict(seed_rad, **q)
+                    return q, float(math.dist(self.fk(q), (x, y, z)))
+        return dict(seed_rad), float("inf")
+
+
+def clamp_workspace(p):
+    """Keeps a TCP target inside the hand-control working volume (m)."""
+    x, y, z = p
+    r = math.hypot(x, y)
+    yaw = math.atan2(y, x) if r > 1e-6 else 0.0
+    yaw = max(-math.radians(HAND_YAW), min(math.radians(HAND_YAW), yaw))
+    r = max(HAND_R[0], min(HAND_R[1], r))
+    z = max(HAND_Z[0], min(HAND_Z[1], z))
+    dz = z - SHOULDER[2]
+    k = HAND_REACH / math.hypot(r, dz)
+    if k < 1.0:                                   # outside the arm's reach: pull toward the shoulder
+        r, z = r * k, SHOULDER[2] + dz * k
+        z = max(HAND_Z[0], z)
+    return [r * math.cos(yaw), r * math.sin(yaw), z]
+
+
+# ------------------------------------------------------------------------------------------
 class Controller:
     """Session state + 100 Hz simulation/telemetry loop. All access goes through the lock."""
 
@@ -358,6 +465,9 @@ class Controller:
         self._alert_state = {}               # key -> first/last seen, shown (debounced alerts)
         self.message = ""
         self.lim = MotionLimiter(self._q())
+        self.ik = HandIK(self.twin.m)
+        self.ik_lock = threading.Lock()       # IK runs outside self.lock so the 100 Hz loop never waits
+        self.hand = {"t": 0.0, "anchor": None, "target": None, "err": 0.0, "clamped": False}
         self._tx = 0
         self._live_sync = True
         if port:
@@ -448,7 +558,11 @@ class Controller:
     # --- commands (from the web UI) --------------------------------------------------------
     def command(self, c):
         kind = c.get("cmd")
+        if kind == "hand":
+            return self._hand(c)
         with self.lock:
+            if kind in ("stop", "pose", "demo", "target", "mode"):
+                self.hand["anchor"] = None           # hand control re-anchors where the arm is now
             if kind == "stop":
                 self.stopped = True
                 self.demo_t = None
@@ -510,6 +624,63 @@ class Controller:
                 self.targets[j] = math.radians(min(max(float(c.get("deg", 0)), lo), hi))
                 self._goal()
                 self.message = ""
+
+    def _hand(self, c):
+        """Hand control from the browser's camera tracking (relative, like a clutch):
+            {"cmd": "hand", "anchor": true, ...}  the hand's current position = the arm's current TCP
+            {"cmd": "hand", "d": [dx, dy, dz], "roll": deg, "grip": 0..1}   hand motion since the anchor
+            {"cmd": "hand", "off": true}          hand control ended
+        d is in metres in the robot frame (x forward, y left, z up). The target is clamped to the
+        working volume, solved with IK and handed to the motion limiter like any other command.
+        The IK runs outside the main lock; a message that arrives while the previous one is still
+        being solved is dropped (the next one follows within 50 ms)."""
+        h = self.hand
+        if c.get("off"):
+            with self.lock:
+                h.update(anchor=None, target=None, t=0.0)
+            return
+        urgent = bool(c.get("anchor"))
+        if not self.ik_lock.acquire(blocking=urgent):
+            return
+        try:
+            with self.lock:
+                if self.stopped:
+                    self.message = "Stop is active: press 'Resume' before moving"
+                    return
+                self.demo_t = None
+                targets = dict(self.targets)
+                anchor = None if urgent else h["anchor"]
+                seed = h.get("seed") if anchor else None
+                used = h["anchor"]                   # to detect a re-anchor while solving
+            d = [float(v) for v in (c.get("d") or [0, 0, 0])[:3]]
+            roll_in = float(c.get("roll", 0.0))
+            if anchor is None:                       # (re-)anchor: the hand's present offset = here
+                deg = {j: math.degrees(v) for j, v in targets.items()}
+                anchor = {"p": clamp_workspace(self.ik.fk(targets).tolist()),
+                          "roll": deg["wrist_roll"] - deg["base_yaw"], "d0": d, "roll0": roll_in}
+                seed = targets
+            raw = [a + b - b0 for a, b, b0 in zip(anchor["p"], d, anchor["d0"])]
+            p = clamp_workspace(raw)
+            sol, err = self.ik.solve(seed, p)
+            if err > HAND_MAX_ERR:                   # no good solution: keep the last good joint angles
+                sol = {j: seed[j] for j in IK_JOINTS}
+            lo, hi = RANGE["wrist_roll"]             # jaws keep their direction as the base turns
+            roll = math.degrees(sol["base_yaw"]) + anchor["roll"] + roll_in - anchor["roll0"]
+            sol["wrist_roll"] = math.radians(min(max(roll, lo), hi))
+            if c.get("grip") is not None:
+                g = min(max(float(c["grip"]), 0.0), 1.0)
+                sol["gripper_pinion"] = math.radians(GRIP_CLOSED + (GRIP_OPEN - GRIP_CLOSED) * g)
+            with self.lock:
+                if self.stopped or h["anchor"] is not used:
+                    return                           # stopped or re-anchored while solving
+                self.targets.update(sol)
+                self._goal()
+                self.message = ""
+                h.update(anchor=anchor, seed={j: sol[j] for j in IK_JOINTS} | {"wrist_roll": sol["wrist_roll"]},
+                         t=time.time(), target=p, err=err,
+                         clamped=math.dist(raw, p) > 0.002 or err > HAND_MAX_ERR)
+        finally:
+            self.ik_lock.release()
 
     def _set_mode(self, mode, port=None):
         if mode == "live":
@@ -616,6 +787,9 @@ class Controller:
                 "input12": round(sum(rails.values()) * SUPPLY_V / 12 / 0.9, 2), "vin": self.vin,
                 "limiter": {"on": self.lim.enabled, "pct": self.lim.limit_pct, "speed": round(self.lim.speed, 2),
                             "clamped": [NAMES[j] for j in sorted(self.lim.clamped)], "moving": self.lim.moving},
+                "hand": {"active": time.time() - self.hand["t"] < HAND_TIMEOUT,
+                         "target": None if self.hand["target"] is None else [round(v, 4) for v in self.hand["target"]],
+                         "err": round(self.hand["err"] * 1000, 1), "clamped": self.hand["clamped"]},
                 "alerts": alerts, "events": list(self.events)[:30], "message": self.message,
             }
 

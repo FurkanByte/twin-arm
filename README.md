@@ -363,6 +363,28 @@ Simulated pose jumps with a 150 g payload:
 - **With the limiter:** peaks stay at 36–81%, except shoulder 90% when lifting back from full reach.
   Moves take 0.7–4.5 s instead of 0.2–0.6 s.
 
+**Hand control (camera):** press "✋ Hand control" and the arm follows your hand.
+- Hand tracking runs in the browser (MediaPipe Hand Landmarker, 21 points per hand). The server turns
+  the hand's motion into a gripper target, solves the joint angles and moves the arm through the torque
+  limiter, so every safety rule above still applies. Works in Sim and Live mode.
+- **Mapping (mirror view):** hand left/right turns the arm, up/down moves the gripper up/down, toward or
+  away from the camera moves it forward/back (from the hand's apparent size). Turning the hand rolls the
+  wrist, and pinching thumb and index finger closes the gripper.
+- **Relative, like a clutch:** when the hand appears, its position is tied to where the gripper is now.
+  Take the hand out of the picture and the arm holds; show it again and it carries on from there, with
+  no jump. A pose button, the demo or STOP also re-anchors it.
+- **Inverse kinematics (`HandIK` in `app/core.py`):** closed form, exact, ~0.1 ms. Shoulder, elbow and
+  wrist pitch turn about parallel axes, so in the base's vertical plane the arm is a two-link arm
+  (2 × 110 mm) plus the gripper (175 mm). The gripper points straight down where it can and tilts
+  outward only as far as the joint limits need at far or high targets; the elbow never flips. The
+  wrist roll turns with the base, so the jaws keep their direction.
+- **Working volume:** gripper 45–360 mm above the table, 120–370 mm from the base axis, ±85° around it,
+  and at most 372 mm from the shoulder (full stretch 390 mm). Targets outside are pulled to the edge,
+  and the target ring in the 3D view turns amber.
+- The camera only works with the page opened on the same computer (`http://localhost:8080`), because
+  browsers allow cameras only on localhost or HTTPS. The tracking files (~23 MB) are downloaded once on
+  the first start into `app/web/vendor/mediapipe/`, so it also works offline after that.
+
 **Accuracy:** With the torque limiter off, Sim mode gives the same results as the validation simulations:
 - 150 g demo peak torque: shoulder 74%, elbow 53%, wrist 42%.
 - Holding horizontally: shoulder 66%, and 3.8 min to 65 °C.
@@ -399,8 +421,8 @@ simulation/     models, simulations and their results
   results/            simulation and FEA results (json, png)
 app/            digital twin web app
   server.py           server: MuJoCo + ESP32 link + WebSocket
-  core.py             servo / thermal model, torque limiter, serial port, session state
-  web/                UI (HTML/CSS/JS, local copy of three.js)
+  core.py             servo / thermal model, torque limiter, hand-control IK, serial port, session state
+  web/                UI (HTML/CSS/JS, local copy of three.js); hand.js: camera hand tracking
   start.bat           double-click launcher (Windows)
 bom/            bill of materials: bom.py counts the CAD model -> BOM.md, BOM.csv
 freecad/        FreeCAD assembly (TwinArm5.FCStd), drawing set (TwinArm5_Drawings.pdf), build scripts

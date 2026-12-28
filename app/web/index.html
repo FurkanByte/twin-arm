@@ -51,6 +51,11 @@
           <em>servo colors</em>
         </div>
         <div class="lim-badge" id="limBadge" hidden></div>
+        <div class="hand-cam" id="handCam" hidden>
+          <video id="handVideo" playsinline muted></video>
+          <canvas id="handCanvas"></canvas>
+          <div class="hand-status" id="handStatus"></div>
+        </div>
         <div class="demo-bar" id="demoBar" hidden>
           <span>Demo</span><div class="track"><div id="demoFill"></div></div><b id="demoTime">0 s</b>
         </div>
@@ -73,6 +78,13 @@
             <button data-g="0" class="on">0 g</button><button data-g="150">150 g</button><button data-g="250">250 g</button>
           </div>
         </div>
+        <div class="row">
+          <button class="primary" id="handBtn">✋ Hand control</button>
+          <span class="hand-info" id="handInfo">The arm follows your hand from the camera</span>
+        </div>
+        <p class="hint">Move your hand left/right, up/down and toward/away from the camera to move the gripper;
+          turn it to roll the wrist; pinch thumb and index finger to close the gripper. Take your hand out of
+          the picture to pause, then show it again to carry on from where the arm is.</p>
       </section>
 
       <section class="card basic-only">

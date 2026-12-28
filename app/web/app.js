@@ -3,6 +3,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/RoomEnvironment.js';
+import { setupHand } from '/static/hand.js';
 
 const $ = (s) => document.querySelector(s);
 const LVL = ['#2fb34d', '#f5b81c', '#e5322b'];
@@ -58,6 +59,17 @@ const grid = new THREE.GridHelper(2, 40, 0x3a4552, 0x262d36);
 grid.rotation.x = Math.PI / 2;
 grid.position.z = 0.0005;
 scene.add(grid);
+
+// hand-control target (where the camera-tracked hand asks the gripper to go)
+const handMarker = new THREE.Group();
+handMarker.add(new THREE.Mesh(new THREE.SphereGeometry(0.009, 24, 12),
+  new THREE.MeshBasicMaterial({ color: 0x2fb34d, transparent: true, opacity: 0.85, depthTest: false })));
+handMarker.add(new THREE.Mesh(new THREE.TorusGeometry(0.02, 0.0018, 8, 40),
+  new THREE.MeshBasicMaterial({ color: 0x2fb34d, transparent: true, opacity: 0.7, depthTest: false })));
+handMarker.renderOrder = 10;
+handMarker.children.forEach((c) => { c.renderOrder = 10; });
+handMarker.visible = false;
+scene.add(handMarker);
 
 const bodies = [];          // MuJoCo body id -> THREE.Group
 const servoMats = {};       // joint -> material (status color)
@@ -143,6 +155,13 @@ function applyPoses(st) {
     grp.quaternion.set(p[4], p[5], p[6], p[3]);
   });
   if (payloadMesh) payloadMesh.visible = st.payload > 0;
+  const h = st.hand;
+  handMarker.visible = !!(h && h.active && h.target);
+  if (handMarker.visible) {
+    handMarker.position.set(...h.target);
+    const col = h.clamped || h.err > 3 ? 0xf5b81c : 0x2fb34d;
+    handMarker.children.forEach((c) => c.material.color.setHex(col));
+  }
 }
 
 let t0 = performance.now();
@@ -431,3 +450,4 @@ setInterval(() => {
 
 buildScene().then(() => { resize(); loop(); });
 connect();
+setupHand({ send, state: () => last });

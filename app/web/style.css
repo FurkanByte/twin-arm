@@ -183,6 +183,19 @@ select { background: var(--card2); border: 1px solid var(--line); border-radius:
 .check input { accent-color: var(--accent); width: 16px; height: 16px; }
 .lim-state { margin: 10px 0 0; font-size: 13px; font-variant-numeric: tabular-nums; }
 
+/* --- hand control ------------------------------------------------------------------------------ */
+.hand-cam { position: absolute; right: 0; bottom: calc(100% + 10px); width: 240px; aspect-ratio: 4 / 3;
+  border-radius: 10px; overflow: hidden; border: 1px solid var(--line); background: #000; }
+.hand-cam video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; transform: scaleX(-1); }
+.hand-cam canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.hand-status { position: absolute; left: 0; right: 0; bottom: 0; padding: 4px 8px; font-size: 11px; font-weight: 600;
+  background: rgba(14, 17, 21, .78); color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hand-status.ok { color: #8ff0a4; }
+.hand-status.warn { color: #ffd76a; }
+.hand-status.bad { color: #ff8a80; }
+.hand-info { color: var(--dim); font-size: 12px; flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#handBtn { min-width: 170px; }
+
 /* --- phone / narrow screen ----------------------------------------------------------------- */
 @media (max-width: 900px) {
   .layout, body[data-view="advanced"] .layout { display: block; height: auto; }
@@ -194,6 +207,7 @@ select { background: var(--card2); border: 1px solid var(--line); border-radius:
   .stop { padding: 8px 12px; }
   .legend em { display: none; }
   .demo-bar { min-width: 0; flex: 1; }
+  .hand-cam { width: 150px; }
 }
 @media (max-width: 520px) {
   .top { flex-wrap: wrap; row-gap: 8px; }
